@@ -133,21 +133,10 @@ impl<'a> Visitor<'a> for SubscriptVisitor<'a, '_> {
             ctx: ExprContext::Load,
             ..
         }) = expr
+            && let Expr::Name(name) = value.as_ref()
+            && name.id == self.dict_name.id
+            && ComparableExpr::from(slice) == ComparableExpr::from(self.target)
         {
-            let Expr::Name(name) = value.as_ref() else {
-                return;
-            };
-
-            // Check that the sliced dictionary name is the same as the iterated object name.
-            if name.id != self.dict_name.id {
-                return;
-            }
-
-            // Check that the sliced value is the same as the target of the `for` loop.
-            if ComparableExpr::from(slice) != ComparableExpr::from(self.target) {
-                return;
-            }
-
             let guard = self.guard.get_or_insert_with(|| {
                 self.checker.report_diagnostic(
                     DictIndexMissingItems {
@@ -159,9 +148,10 @@ impl<'a> Visitor<'a> for SubscriptVisitor<'a, '_> {
             });
 
             guard.secondary_annotation_without_message(expr);
-        } else {
-            visitor::walk_expr(self, expr);
+            return;
         }
+
+        visitor::walk_expr(self, expr);
     }
 }
 

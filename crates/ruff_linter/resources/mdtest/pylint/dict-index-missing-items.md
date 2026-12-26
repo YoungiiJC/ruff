@@ -206,3 +206,78 @@ for (  # noqa: PLC0206
 ) in ORCHESTRA:
     print(f"{instrument}: {ORCHESTRA[instrument]}")
 ```
+
+## Nested subscripts
+
+Dictionary lookups nested inside another subscript expression's value or slice are also reported.
+
+```py
+d = {"a": [1], "b": [2]}
+other = {}
+
+# snapshot: dict-index-missing-items
+for k in d:
+    x = other[d[k]]
+```
+
+```snapshot
+error[PLC0206]: Extracting value from dictionary without calling `.items()`
+ --> src/mdtest_snippet.py:5:5
+  |
+5 | for k in d:
+  |     ^^^^^^
+6 |     x = other[d[k]]
+  |               ----
+help: Use `for k, value in d.items()` instead
+```
+
+```py
+# snapshot: dict-index-missing-items
+for k in d:
+    x = d[k][0]
+```
+
+```snapshot
+error[PLC0206]: Extracting value from dictionary without calling `.items()`
+ --> src/mdtest_snippet.py:8:5
+  |
+8 | for k in d:
+  |     ^^^^^^
+9 |     x = d[k][0]
+  |         ----
+help: Use `for k, value in d.items()` instead
+```
+
+```py
+# snapshot: dict-index-missing-items
+for k in d:
+    x = d[other[d[k]]]
+```
+
+```snapshot
+error[PLC0206]: Extracting value from dictionary without calling `.items()`
+  --> src/mdtest_snippet.py:11:5
+   |
+11 | for k in d:
+   |     ^^^^^^
+12 |     x = d[other[d[k]]]
+   |                 ----
+help: Use `for k, value in d.items()` instead
+```
+
+```py
+# snapshot: dict-index-missing-items
+for k in d:
+    x = d[k][d[k]]
+```
+
+```snapshot
+error[PLC0206]: Extracting value from dictionary without calling `.items()`
+  --> src/mdtest_snippet.py:14:5
+   |
+14 | for k in d:
+   |     ^^^^^^
+15 |     x = d[k][d[k]]
+   |         ---- ----
+help: Use `for k, value in d.items()` instead
+```
