@@ -437,3 +437,70 @@ note: This is an unsafe fix and may change runtime behavior
 ```
 
 <!-- fmt:on -->
+
+## Bindings modified in the loop body
+
+The iterated expression is evaluated before the loop body runs, so rebinding the variable inside
+the loop does not affect the binding checked by `PERF101`.
+
+```py
+def rebind_unknown_to_list(unknown):
+    items = unknown
+    for x in list(items):
+        items = []
+
+
+def rebind_unknown_in_else(unknown):
+    items = unknown
+    for x in list(items):
+        pass
+    else:
+        items = []
+
+
+def rebind_list_to_unknown(unknown):
+    items = [1, 2, 3]
+    for x in list(items):  # snapshot: unnecessary-list-cast
+        items = unknown
+```
+
+```snapshot
+error[PERF101]: Do not cast an iterable to `list` before iterating over it
+  --> src/mdtest_snippet.py:17:14
+   |
+17 |     for x in list(items):  # snapshot: unnecessary-list-cast
+   |              ^^^^^^^^^^^
+help: Remove `list()` cast
+   |
+16 |     items = [1, 2, 3]
+   -     for x in list(items):  # snapshot: unnecessary-list-cast
+17 +     for x in items:  # snapshot: unnecessary-list-cast
+18 |         items = unknown
+   |
+```
+
+## Rebinding `list` in the loop body
+
+Rebinding `list` inside the loop body at module level does not shadow the `list` call evaluated
+before the loop starts.
+
+```py
+items = [1, 2, 3]
+for x in list(items):  # snapshot: unnecessary-list-cast
+    list = lambda seq: seq
+```
+
+```snapshot
+error[PERF101]: Do not cast an iterable to `list` before iterating over it
+ --> src/mdtest_snippet.py:2:10
+  |
+2 | for x in list(items):  # snapshot: unnecessary-list-cast
+  |          ^^^^^^^^^^^
+help: Remove `list()` cast
+  |
+1 | items = [1, 2, 3]
+  - for x in list(items):  # snapshot: unnecessary-list-cast
+2 + for x in items:  # snapshot: unnecessary-list-cast
+3 |     list = lambda seq: seq
+  |
+```

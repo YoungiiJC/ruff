@@ -2,7 +2,7 @@ use ruff_diagnostics::Applicability;
 use ruff_macros::{ViolationMetadata, derive_message_formats};
 use ruff_python_ast::statement_visitor::{StatementVisitor, walk_stmt};
 use ruff_python_ast::{self as ast, Arguments, Expr, Stmt};
-use ruff_python_semantic::analyze::typing::find_assigned_value;
+use ruff_python_semantic::analyze::typing::find_binding_value;
 use ruff_text_size::{Ranged, TextRange};
 
 use crate::checkers::ast::Checker;
@@ -88,7 +88,16 @@ pub(crate) fn unnecessary_list_cast(checker: &Checker, iter: &Expr, body: &[Stmt
         return;
     };
 
-    if !checker.semantic().match_builtin_expr(func, "list") {
+    let semantic = checker.semantic();
+
+    // Resolve `list` using the binding recorded when `iter` was visited, rather than looking up
+    // `list` in the current scope after the loop body has been visited.
+    if !semantic
+        .resolve_qualified_name(func)
+        .is_some_and(|qualified_name| {
+            matches!(qualified_name.segments(), ["" | "builtins", "list"])
+        })
+    {
         return;
     }
 
@@ -108,12 +117,11 @@ pub(crate) fn unnecessary_list_cast(checker: &Checker, iter: &Expr, body: &[Stmt
             let mut diagnostic = checker.report_diagnostic(UnnecessaryListCast, iter.range());
             diagnostic.set_fix(remove_cast(checker, iter.range(), *iterable_range));
         }
-        Expr::Name(ast::ExprName {
-            id,
-            range: iterable_range,
-            ..
-        }) => {
-            let Some(value) = find_assigned_value(id, checker.semantic()) else {
+        Expr::Name(name) => {
+            let Some(binding_id) = semantic.resolve_name(name) else {
+                return;
+            };
+            let Some(value) = find_binding_value(semantic.binding(binding_id), semantic) else {
                 return;
             };
             if matches!(value, Expr::Tuple(_) | Expr::List(_) | Expr::Set(_)) {
@@ -126,14 +134,14 @@ pub(crate) fn unnecessary_list_cast(checker: &Checker, iter: &Expr, body: &[Stmt
                 // ```
                 //
                 // Here, removing the `list()` cast would change the behavior of the code.
-                let mut visitor = MutationVisitor::new(id);
+                let mut visitor = MutationVisitor::new(&name.id);
                 visitor.visit_body(body);
                 if visitor.is_mutated {
                     return;
                 }
 
                 let mut diagnostic = checker.report_diagnostic(UnnecessaryListCast, iter.range());
-                diagnostic.set_fix(remove_cast(checker, iter.range(), *iterable_range));
+                diagnostic.set_fix(remove_cast(checker, iter.range(), name.range));
             }
         }
         _ => {}
