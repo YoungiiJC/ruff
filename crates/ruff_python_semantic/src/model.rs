@@ -443,6 +443,36 @@ impl<'a> SemanticModel<'a> {
         matches!(qualified_name.segments(), ["" | "builtins", name] if *name == symbol)
     }
 
+    /// Return `true` if `expr` is a reference to `builtins.$symbol` when evaluated in `scope_id`.
+    ///
+    /// If `expr` has already been resolved during semantic analysis, its recorded binding is used;
+    /// otherwise, the symbol is looked up in `scope_id`.
+    pub fn match_builtin_expr_in_scope(
+        &self,
+        expr: &Expr,
+        symbol: &str,
+        scope_id: ScopeId,
+    ) -> bool {
+        debug_assert!(!symbol.contains('.'));
+        if !self.seen_module(Modules::BUILTINS) {
+            let Expr::Name(name) = expr else {
+                return false;
+            };
+            if name.id != symbol {
+                return false;
+            }
+            return match self.resolve_name(name) {
+                Some(binding_id) => self.bindings[binding_id].kind.is_builtin(),
+                None => self.has_builtin_binding_in_scope(symbol, scope_id),
+            };
+        }
+
+        let Some(qualified_name) = self.resolve_qualified_name_in_scope(expr, scope_id) else {
+            return false;
+        };
+        matches!(qualified_name.segments(), ["" | "builtins", name] if *name == symbol)
+    }
+
     /// Return `true` if `member` is an "available" symbol, i.e., a symbol that has not been bound
     /// in the current scope currently being visited, or in any containing scope.
     pub fn is_available(&self, member: &str) -> bool {
@@ -1108,6 +1138,32 @@ impl<'a> SemanticModel<'a> {
         Some(binding_id)
     }
 
+    /// Resolve a qualified attribute expression (e.g., `Class` or `Outer.Inner`), preferring
+    /// the recorded resolution for the head name if available and otherwise looking it up in
+    /// `scope_id`.
+    pub fn resolve_attribute_in_scope(&self, value: &Expr, scope_id: ScopeId) -> Option<BindingId> {
+        let head = match_head(value)?;
+        let unqualified_name = UnqualifiedName::from_expr(value)?;
+        let (symbol, attribute) = unqualified_name.segments().split_first()?;
+
+        let mut binding_id = self.resolve_name(head).or_else(|| {
+            self.lookup_symbol_in_scope(symbol, scope_id, self.in_forward_reference())
+                .binding_id()
+        })?;
+
+        // Recursively resolve class attributes, e.g., `foo.bar.baz`.
+        let mut tail = attribute;
+        while let Some((symbol, rest)) = tail.split_first() {
+            let BindingKind::ClassDefinition(scope_id) = self.binding(binding_id).kind else {
+                return None;
+            };
+            binding_id = self.scopes[scope_id].get(symbol)?;
+            tail = rest;
+        }
+
+        Some(binding_id)
+    }
+
     /// Given a `BindingId`, return the `BindingId` of the submodule import that it aliases.
     fn resolve_submodule(
         &self,
@@ -1216,20 +1272,25 @@ impl<'a> SemanticModel<'a> {
     where
         'a: 'name,
     {
-        /// Return the [`ast::ExprName`] at the head of the expression, if any.
-        const fn match_head(value: &Expr) -> Option<&ast::ExprName> {
-            match value {
-                Expr::Attribute(ast::ExprAttribute { value, .. }) => match_head(value),
-                Expr::Name(name) => Some(name),
-                _ => None,
-            }
-        }
+        self.resolve_qualified_name_in_scope(value, self.scope_id)
+    }
 
-        // If the name was already resolved, look it up; otherwise, search for the symbol.
+    /// Resolves the [`Expr`] to a fully-qualified symbol-name, preferring the recorded resolution
+    /// for the head name if available and otherwise looking it up in `scope_id`.
+    pub fn resolve_qualified_name_in_scope<'name, 'expr: 'name>(
+        &self,
+        value: &'expr Expr,
+        scope_id: ScopeId,
+    ) -> Option<QualifiedName<'name>>
+    where
+        'a: 'name,
+    {
+        // If the name was already resolved, look it up; otherwise, search for the symbol in `scope_id`.
         let head = match_head(value)?;
-        let symbol = self
-            .resolve_name(head)
-            .map_or_else(|| self.lookup_symbol(&head.id), Symbol::Binding);
+        let symbol = self.resolve_name(head).map_or_else(
+            || self.lookup_symbol_in_scope(&head.id, scope_id, self.in_forward_reference()),
+            Symbol::Binding,
+        );
         let binding = match symbol {
             Symbol::Binding(binding_id) => self.binding(binding_id),
             Symbol::Builtin => {
@@ -3243,5 +3304,14 @@ struct NameId(TextSize);
 impl From<&ast::ExprName> for NameId {
     fn from(name: &ast::ExprName) -> Self {
         Self(name.start())
+    }
+}
+
+/// Return the [`ast::ExprName`] at the head of an attribute or name expression, if any.
+const fn match_head(value: &Expr) -> Option<&ast::ExprName> {
+    match value {
+        Expr::Attribute(ast::ExprAttribute { value, .. }) => match_head(value),
+        Expr::Name(name) => Some(name),
+        _ => None,
     }
 }

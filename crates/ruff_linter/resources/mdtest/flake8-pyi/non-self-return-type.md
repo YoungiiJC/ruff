@@ -740,3 +740,44 @@ note: This is an unsafe fix and may change runtime behavior
 ```
 
 <!-- fmt:on -->
+
+## Class base shadowing in stubs
+
+Base class expressions are evaluated in the enclosing scope, so shadowing a base class name inside
+the class body does not prevent Ruff from recognizing a metaclass base in a stub.
+
+```pyi
+class A(type): ...
+
+class Subject(A):
+    class A: ...
+    def __enter__(self) -> Subject: ...
+
+class DirectMetaclass(type):
+    type = int
+    def __enter__(self) -> DirectMetaclass: ...
+
+class SubscriptedMetaclass(type[int]):
+    type = int
+    def __enter__(self) -> SubscriptedMetaclass: ...
+```
+
+## Class base shadowing in Python files
+
+The same enclosing-scope resolution applies in regular Python modules.
+
+```py
+class A(type): ...
+
+class Subject(A):
+    class A: ...
+    def __enter__(self) -> Subject: ...
+
+class DirectMetaclass(type):
+    type = int
+    def __enter__(self) -> DirectMetaclass: ...
+
+class SubscriptedMetaclass(type[int]):
+    type = int
+    def __enter__(self) -> SubscriptedMetaclass: ...
+```

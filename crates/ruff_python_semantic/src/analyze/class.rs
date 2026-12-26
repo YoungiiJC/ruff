@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use rustc_hash::FxHashSet;
 
 use crate::analyze::typing;
-use crate::{BindingId, SemanticModel};
+use crate::{BindingId, ScopeId, SemanticModel};
 use ruff_python_ast as ast;
 use ruff_python_ast::helpers::map_subscript;
 use ruff_python_ast::name::QualifiedName;
@@ -21,9 +21,9 @@ pub fn any_qualified_base_class<F>(
 where
     F: FnMut(QualifiedName) -> bool,
 {
-    any_base_class(class_def, semantic, |expr| {
+    any_base_class_with_scope(class_def, semantic, |expr, scope_id| {
         semantic
-            .resolve_qualified_name(map_subscript(expr))
+            .resolve_qualified_name_in_scope(map_subscript(expr), scope_id)
             .is_some_and(&mut func)
     })
 }
@@ -37,33 +37,61 @@ pub fn any_base_class<F>(
 where
     F: FnMut(&Expr) -> bool,
 {
+    any_base_class_with_scope(class_def, semantic, |expr, _| func(expr))
+}
+
+/// Return the [`ScopeId`] in which `class_def`'s base expressions are evaluated.
+///
+/// In Python, class base expressions are evaluated in the enclosing scope (plus any PEP 695
+/// type parameter scope), never in the class body scope itself.
+fn base_class_scope_id(class_def: &ast::StmtClassDef, semantic: &SemanticModel) -> ScopeId {
+    for scope_id in semantic.scopes.ancestor_ids(semantic.scope_id) {
+        let scope = &semantic.scopes[scope_id];
+        if let Some(current_class) = scope.kind.as_class()
+            && std::ptr::eq(*current_class, class_def)
+        {
+            return scope.parent.unwrap_or(ScopeId::global());
+        }
+    }
+    semantic.scope_id
+}
+
+fn any_base_class_with_scope<F>(
+    class_def: &ast::StmtClassDef,
+    semantic: &SemanticModel,
+    mut func: F,
+) -> bool
+where
+    F: FnMut(&Expr, ScopeId) -> bool,
+{
     fn inner(
         class_def: &ast::StmtClassDef,
+        scope_id: ScopeId,
         semantic: &SemanticModel,
-        func: &mut dyn FnMut(&Expr) -> bool,
+        func: &mut dyn FnMut(&Expr, ScopeId) -> bool,
         seen: &mut FxHashSet<BindingId>,
     ) -> bool {
         class_def.bases().iter().any(|expr| {
             // If the base class itself matches the pattern, then this does too.
             // Ex) `class Foo(BaseModel): ...`
-            if func(expr) {
+            if func(expr, scope_id) {
                 return true;
             }
 
             // If the base class extends a class that matches the pattern, then this does too.
             // Ex) `class Bar(BaseModel): ...; class Foo(Bar): ...`
-            if let Some(id) = semantic.lookup_attribute(map_subscript(expr)) {
-                if seen.insert(id) {
-                    let binding = semantic.binding(id);
-                    if let Some(base_class) = binding
-                        .kind
-                        .as_class_definition()
-                        .map(|id| &semantic.scopes[*id])
-                        .and_then(|scope| scope.kind.as_class())
-                    {
-                        if inner(base_class, semantic, func, seen) {
-                            return true;
-                        }
+            if let Some(id) = semantic.resolve_attribute_in_scope(map_subscript(expr), scope_id)
+                && seen.insert(id)
+            {
+                let binding = semantic.binding(id);
+                if let Some(class_scope_id) = binding.kind.as_class_definition()
+                    && let Some(base_class) = semantic.scopes[*class_scope_id].kind.as_class()
+                {
+                    let base_scope_id = semantic.scopes[*class_scope_id]
+                        .parent
+                        .unwrap_or(ScopeId::global());
+                    if inner(base_class, base_scope_id, semantic, func, seen) {
+                        return true;
                     }
                 }
             }
@@ -75,7 +103,13 @@ where
         return false;
     }
 
-    inner(class_def, semantic, &mut func, &mut FxHashSet::default())
+    inner(
+        class_def,
+        base_class_scope_id(class_def, semantic),
+        semantic,
+        &mut func,
+        &mut FxHashSet::default(),
+    )
 }
 
 /// Returns an iterator over all base classes, beginning with the
@@ -89,7 +123,7 @@ pub fn iter_super_class<'stmt>(
 ) -> impl Iterator<Item = &'stmt ast::StmtClassDef> {
     struct SuperClassIterator<'stmt> {
         semantic: &'stmt SemanticModel<'stmt>,
-        to_visit: VecDeque<&'stmt ast::StmtClassDef>,
+        to_visit: VecDeque<(&'stmt ast::StmtClassDef, ScopeId)>,
         seen: FxHashSet<BindingId>,
     }
 
@@ -97,21 +131,24 @@ pub fn iter_super_class<'stmt>(
         type Item = &'a ast::StmtClassDef;
 
         fn next(&mut self) -> Option<Self::Item> {
-            let current = self.to_visit.pop_front()?;
+            let (current, scope_id) = self.to_visit.pop_front()?;
 
             // Add all base classes to the to_visit list
             for expr in current.bases() {
-                if let Some(id) = self.semantic.lookup_attribute(map_subscript(expr)) {
-                    if self.seen.insert(id) {
-                        let binding = self.semantic.binding(id);
-                        if let Some(base_class) = binding
-                            .kind
-                            .as_class_definition()
-                            .map(|id| &self.semantic.scopes[*id])
-                            .and_then(|scope| scope.kind.as_class())
-                        {
-                            self.to_visit.push_back(base_class);
-                        }
+                if let Some(id) = self
+                    .semantic
+                    .resolve_attribute_in_scope(map_subscript(expr), scope_id)
+                    && self.seen.insert(id)
+                {
+                    let binding = self.semantic.binding(id);
+                    if let Some(class_scope_id) = binding.kind.as_class_definition()
+                        && let Some(base_class) =
+                            self.semantic.scopes[*class_scope_id].kind.as_class()
+                    {
+                        let base_scope_id = self.semantic.scopes[*class_scope_id]
+                            .parent
+                            .unwrap_or(ScopeId::global());
+                        self.to_visit.push_back((base_class, base_scope_id));
                     }
                 }
             }
@@ -121,7 +158,7 @@ pub fn iter_super_class<'stmt>(
 
     SuperClassIterator {
         semantic,
-        to_visit: VecDeque::from([class_def]),
+        to_visit: VecDeque::from([(class_def, base_class_scope_id(class_def, semantic))]),
         seen: FxHashSet::default(),
     }
 }
@@ -406,29 +443,31 @@ fn has_metaclass_new_signature(class_def: &ast::StmtClassDef, semantic: &Semanti
 /// `IsMetaclass::Maybe` otherwise.
 pub fn is_metaclass(class_def: &ast::StmtClassDef, semantic: &SemanticModel) -> IsMetaclass {
     let mut maybe = false;
-    let is_base_class = any_base_class(class_def, semantic, |expr| match expr {
-        Expr::Call(ast::ExprCall {
-            func, arguments, ..
-        }) => {
-            maybe = true;
-            // Ex) `class Foo(type(Protocol)): ...`
-            arguments.len() == 1 && semantic.match_builtin_expr(func.as_ref(), "type")
-        }
-        Expr::Subscript(ast::ExprSubscript { value, .. }) => {
-            // Ex) `class Foo(type[int]): ...`
-            semantic.match_builtin_expr(value.as_ref(), "type")
-        }
-        _ => semantic
-            .resolve_qualified_name(expr)
-            .is_some_and(|qualified_name| {
-                matches!(
-                    qualified_name.segments(),
-                    ["" | "builtins", "type"]
-                        | ["abc", "ABCMeta"]
-                        | ["enum", "EnumMeta" | "EnumType"]
-                )
-            }),
-    });
+    let is_base_class =
+        any_base_class_with_scope(class_def, semantic, |expr, scope_id| match expr {
+            Expr::Call(ast::ExprCall {
+                func, arguments, ..
+            }) => {
+                maybe = true;
+                // Ex) `class Foo(type(Protocol)): ...`
+                arguments.len() == 1
+                    && semantic.match_builtin_expr_in_scope(func.as_ref(), "type", scope_id)
+            }
+            Expr::Subscript(ast::ExprSubscript { value, .. }) => {
+                // Ex) `class Foo(type[int]): ...`
+                semantic.match_builtin_expr_in_scope(value.as_ref(), "type", scope_id)
+            }
+            _ => semantic
+                .resolve_qualified_name_in_scope(expr, scope_id)
+                .is_some_and(|qualified_name| {
+                    matches!(
+                        qualified_name.segments(),
+                        ["" | "builtins", "type"]
+                            | ["abc", "ABCMeta"]
+                            | ["enum", "EnumMeta" | "EnumType"]
+                    )
+                }),
+        });
 
     match (is_base_class, maybe) {
         (true, true) => IsMetaclass::Maybe,

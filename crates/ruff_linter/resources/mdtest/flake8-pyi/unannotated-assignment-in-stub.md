@@ -220,3 +220,30 @@ error[PYI052]: Need type annotation for `WIZ`
 112 |     WIZ = 4
     |           ^
 ```
+
+## Class base shadowing
+
+Base class expressions are evaluated in the enclosing scope, so assigning the base class name
+inside the class body does not shadow the inherited `Enum` base.
+
+```pyi
+from enum import Enum as E
+
+class Subject(E):
+    E = object
+    x = 1
+
+class Outer:
+    class E: ...
+    class NotEnum(E):
+        # snapshot: unannotated-assignment-in-stub
+        x = 1
+```
+
+```snapshot
+error[PYI052]: Need type annotation for `x`
+  --> src/mdtest_snippet.pyi:11:13
+   |
+11 |         x = 1
+   |             ^
+```
