@@ -138,9 +138,6 @@ pub(crate) fn statement(stmt: &Stmt, checker: &mut Checker) {
                     checker,
                 );
             }
-            if checker.is_rule_enabled(Rule::RaiseStopIterationInGenerator) {
-                pylint::rules::raise_stop_iteration_in_generator(checker, function_def);
-            }
             if checker.source_type.is_stub() {
                 if checker.is_rule_enabled(Rule::StrOrReprDefinedInStub) {
                     flake8_pyi::rules::str_or_repr_defined_in_stub(checker, stmt);

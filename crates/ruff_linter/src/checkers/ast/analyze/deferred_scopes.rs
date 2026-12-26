@@ -24,6 +24,7 @@ pub(crate) fn deferred_scopes(checker: &Checker) {
         Rule::MutableClassDefault,
         Rule::MutableDataclassFieldDefault,
         Rule::MethodWithoutParameters,
+        Rule::RaiseStopIterationInGenerator,
         Rule::UnusedSelf,
         Rule::RedefinedParameterFromLocal,
         Rule::RedefinedWhileUnused,
@@ -246,7 +247,11 @@ pub(crate) fn deferred_scopes(checker: &Checker) {
             }
         }
 
-        if scope.kind.is_function() {
+        if let ScopeKind::Function(function_def) = scope.kind {
+            if checker.is_rule_enabled(Rule::RaiseStopIterationInGenerator) {
+                pylint::rules::raise_stop_iteration_in_generator(checker, function_def, scope_id);
+            }
+
             if checker.is_rule_enabled(Rule::MethodWithoutParameters) {
                 pylint::rules::method_without_parameters(checker, scope);
             }

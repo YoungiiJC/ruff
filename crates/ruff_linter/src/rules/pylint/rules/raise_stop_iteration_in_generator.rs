@@ -4,6 +4,7 @@ use ruff_python_ast::{
     helpers::map_callable,
     visitor::{Visitor, walk_expr, walk_stmt},
 };
+use ruff_python_semantic::{ScopeId, SemanticModel};
 use ruff_text_size::Ranged;
 
 use crate::Violation;
@@ -57,9 +58,11 @@ impl Violation for RaiseStopIterationInGenerator {
 pub(crate) fn raise_stop_iteration_in_generator(
     checker: &Checker,
     function_def: &ast::StmtFunctionDef,
+    scope_id: ScopeId,
 ) {
     let mut analyzer = GeneratorAnalyzer {
         checker,
+        scope_id,
         has_yield: false,
         stop_iteration_raises: Vec::new(),
     };
@@ -75,6 +78,7 @@ pub(crate) fn raise_stop_iteration_in_generator(
 
 struct GeneratorAnalyzer<'a, 'b> {
     checker: &'a Checker<'b>,
+    scope_id: ScopeId,
     has_yield: bool,
     stop_iteration_raises: Vec<&'a ast::StmtRaise>,
 }
@@ -84,11 +88,7 @@ impl<'a> Visitor<'a> for GeneratorAnalyzer<'a, '_> {
         match stmt {
             ast::Stmt::FunctionDef(_) => {}
             ast::Stmt::Raise(raise @ ast::StmtRaise { exc: Some(exc), .. }) => {
-                if self
-                    .checker
-                    .semantic()
-                    .match_builtin_expr(map_callable(exc), "StopIteration")
-                {
+                if is_builtin_stop_iteration(exc, self.scope_id, self.checker.semantic()) {
                     self.stop_iteration_raises.push(raise);
                 }
                 walk_stmt(self, stmt);
@@ -106,5 +106,28 @@ impl<'a> Visitor<'a> for GeneratorAnalyzer<'a, '_> {
             }
             _ => walk_expr(self, expr),
         }
+    }
+}
+
+/// Return `true` if `exc` refers to the builtin `StopIteration` exception in the generator scope.
+fn is_builtin_stop_iteration(exc: &ast::Expr, scope_id: ScopeId, semantic: &SemanticModel) -> bool {
+    let Some(qualified_name) = semantic.resolve_qualified_name(map_callable(exc)) else {
+        return false;
+    };
+
+    match qualified_name.segments() {
+        ["", "StopIteration"] => {
+            // Even if `raise StopIteration` appears before a local assignment to `StopIteration`,
+            // Python treats `StopIteration` as a local variable for the entire function body
+            // (raising `UnboundLocalError`/`NameError` rather than `builtins.StopIteration`).
+            semantic.scopes[scope_id]
+                .get("StopIteration")
+                .is_none_or(|binding_id| {
+                    let binding = semantic.binding(binding_id);
+                    binding.kind.is_builtin() || binding.is_global() || binding.is_nonlocal()
+                })
+        }
+        ["builtins", "StopIteration"] => true,
+        _ => false,
     }
 }

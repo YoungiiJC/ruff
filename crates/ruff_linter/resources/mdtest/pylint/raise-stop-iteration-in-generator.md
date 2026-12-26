@@ -261,3 +261,85 @@ error[PLR1708]: Explicit `raise StopIteration` in generator
     |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 help: Use `return` instead
 ```
+
+## Shadowed `StopIteration`
+
+Shadowing `StopIteration` in the generator body, in its parameters, or in an enclosing class body
+means `raise StopIteration` does not refer to the builtin exception.
+
+```py
+class CustomError(Exception):
+    pass
+
+
+def shadowed_in_body():
+    StopIteration = CustomError
+    yield 1
+    raise StopIteration
+
+
+def shadowed_in_parameter(StopIteration):
+    yield 1
+    raise StopIteration
+
+
+def shadowed_after_raise():
+    yield 1
+    raise StopIteration
+    StopIteration = CustomError
+
+
+def shadowed_in_class_body():
+    yield 1
+
+    class C:
+        StopIteration = CustomError
+        raise StopIteration
+
+
+def unshadowed_before_class_assignment():
+    yield 1
+
+    class C:
+        # snapshot: raise-stop-iteration-in-generator
+        raise StopIteration
+        StopIteration = CustomError
+
+
+def local_builtins_import():
+    import builtins
+
+    yield 1
+    # snapshot: raise-stop-iteration-in-generator
+    raise builtins.StopIteration
+
+
+def global_stop_iteration():
+    global StopIteration
+    yield 1
+    # snapshot: raise-stop-iteration-in-generator
+    raise StopIteration
+```
+
+```snapshot
+error[PLR1708]: Explicit `raise StopIteration` in generator
+  --> src/mdtest_snippet.py:35:9
+   |
+35 |         raise StopIteration
+   |         ^^^^^^^^^^^^^^^^^^^
+help: Use `return` instead
+
+error[PLR1708]: Explicit `raise StopIteration` in generator
+  --> src/mdtest_snippet.py:44:5
+   |
+44 |     raise builtins.StopIteration
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: Use `return` instead
+
+error[PLR1708]: Explicit `raise StopIteration` in generator
+  --> src/mdtest_snippet.py:51:5
+   |
+51 |     raise StopIteration
+   |     ^^^^^^^^^^^^^^^^^^^
+help: Use `return` instead
+```
